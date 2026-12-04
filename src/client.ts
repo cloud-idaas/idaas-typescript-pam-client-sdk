@@ -17,7 +17,6 @@ import {
   required,
 } from '@cloud-idaas/core-sdk';
 import { SDK_VERSION } from './sdk-version';
-import { validateDurationSeconds } from './duration';
 
 const pamComponent = `idaas-typescript-pam-client-sdk/${SDK_VERSION}`;
 
@@ -535,27 +534,19 @@ export class IDaaSPamClient {
   /**
    * @param roleExternalId - Cloud account role external ID.
    * @param adapterComponent - Optional SDK repository/version for the calling Akless adapter.
-   * @param durationSeconds - Optional STS session length in integer seconds (900 to 43200), subject to the role limit.
    * @returns An independent validated wire response; parent expiration uses Unix seconds and cloud expiration uses an ISO string.
    * @throws IDaaSException - Input, authentication, requests, or responses are invalid; this method creates no STS cache.
    */
   async obtainAccessCredential(
     roleExternalId: string,
     adapterComponent?: string,
-    durationSeconds?: number,
   ): Promise<CloudAccountRoleAccessCredential> {
     required(roleExternalId, 'roleExternalId');
-    if (adapterComponent && typeof adapterComponent !== 'string')
-      throw new ConfigException(
-        'adapterComponent must be a User-Agent string; pass durationSeconds as the third argument',
-        'InvalidUserAgent',
-      );
-    validateDurationSeconds(durationSeconds);
     const body = await this.request(
       '/cloudAccountRoles/_/actions/obtainAccessCredential',
       'GET',
       undefined,
-      { cloudAccountRoleExternalId: roleExternalId, durationSeconds },
+      { cloudAccountRoleExternalId: roleExternalId },
       true,
       adapterComponent,
     );
