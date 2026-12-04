@@ -11,11 +11,14 @@ import {
   IDaaSPamClient,
   type PamClientOptions,
 } from './client';
+import { validateDurationSeconds } from './duration';
 
 /** Shared dynamic credential configuration for three clouds; injected resources remain caller-owned. */
 export interface AklessProviderOptions extends PamClientOptions {
   /** Cloud account role external ID, mapped to the Developer API cloudAccountRoleExternalId query parameter. */
   roleExternalId: string;
+  /** Requested STS lifetime in integer seconds (900 to 43200). Omit to use the PAM default. */
+  durationSeconds?: number;
   /** Optional shared PAM query source; provider close leaves it open. */
   pamClient?: Pick<IDaaSPamClient, 'obtainAccessCredential'>;
   /** Expiration mode, Unix-millisecond clock, jitter, and logger options; default LENIENT mode cannot extend actual expiration. */
@@ -42,6 +45,11 @@ export class AklessProviderBuilder<T> {
    */
   roleExternalId(value: string): this {
     this.options.roleExternalId = value;
+    return this;
+  }
+  /** Requests a specific STS session length, subject to the target role's maximum. */
+  durationSeconds(value: number): this {
+    this.options.durationSeconds = value;
     return this;
   }
   /**
@@ -107,12 +115,14 @@ export class AklessProviderBuilder<T> {
  * Converts parent Unix seconds and cloud token ISO expiration to a conservative actual deadline.
  * @param parent - Developer API role credential response, with accessCredentialExpiresAt in Unix seconds.
  * @param tokenExpiration - Optional valid ISO 8601 timestamp with a time zone; dates without a time zone are rejected.
- * @returns Unix milliseconds, using the earlier deadline when both exist; never invents expiration from defaults.
+ * @param tokenExpiredTime - Optional Tencent Cloud token expiration in Unix seconds.
+ * @returns Unix milliseconds, using the earliest supplied deadline; never invents expiration from defaults.
  * @throws CredentialException - Any supplied timestamp is invalid, no valid expiration is provided, or credentials have expired.
  */
 export function credentialExpiration(
   parent: CloudAccountRoleAccessCredential,
   tokenExpiration?: string,
+  tokenExpiredTime?: number,
 ): number {
   const values: number[] = [];
   if (parent.accessCredentialExpiresAt !== undefined) {
@@ -122,6 +132,12 @@ export function credentialExpiration(
     )
       throw new CredentialException('accessCredentialExpiresAt is invalid', 'InvalidExpiration');
     values.push(parent.accessCredentialExpiresAt * 1000);
+  }
+  if (tokenExpiredTime !== undefined) {
+    const milliseconds = typeof tokenExpiredTime === 'number' ? tokenExpiredTime * 1000 : NaN;
+    if (!Number.isFinite(milliseconds))
+      throw new CredentialException('expiredTime is invalid', 'InvalidExpiration');
+    values.push(milliseconds);
   }
   if (tokenExpiration !== undefined) {
     // Date.parse also accepts years and dates without time zones and normalizes February 30; the wire contract rejects these.
@@ -183,15 +199,26 @@ export class CachedCloudCredentialProvider<T extends ExpiringCredential> {
   ) {
     this.options = { ...options };
     required(options.roleExternalId, 'roleExternalId');
-    const roleExternalId = options.roleExternalId;
+    const { roleExternalId, durationSeconds } = options;
+    validateDurationSeconds(durationSeconds);
     this.pam = options.pamClient || new IDaaSPamClient(options);
     this.now = options.cache?.clock || Date.now;
     this.cache = new CachedResultSupplier(async () => {
-      const result = adapterComponent
-        ? await this.pam.obtainAccessCredential(roleExternalId, adapterComponent)
-        : await this.pam.obtainAccessCredential(roleExternalId);
+      let result: CloudAccountRoleAccessCredential;
+      if (durationSeconds !== undefined) {
+        result = await this.pam.obtainAccessCredential(
+          roleExternalId,
+          adapterComponent,
+          durationSeconds,
+        );
+      } else if (adapterComponent) {
+        result = await this.pam.obtainAccessCredential(roleExternalId, adapterComponent);
+      } else {
+        result = await this.pam.obtainAccessCredential(roleExternalId);
+      }
       const value = parse(result);
-      return { value, expiresAt: Date.parse(value.expiration) };
+      const expiresAt = Date.parse(value.expiration);
+      return { value, expiresAt, ttlMs: expiresAt - this.now() };
     }, options.cache);
   }
   /**

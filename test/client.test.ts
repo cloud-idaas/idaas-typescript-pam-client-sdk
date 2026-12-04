@@ -69,6 +69,41 @@ describe('PAM Developer API contract', () => {
     requests.length = 0;
     bearerReads = 0;
   });
+  it('validates STS duration before requesting a bearer and preserves query and User-Agent semantics', async () => {
+    const pam = client();
+    try {
+      for (const invalid of [899, 43201, 900.5, NaN, Infinity, '1800', null]) {
+        await assert.rejects(pam.obtainAccessCredential('role', undefined, invalid as number), {
+          errorCode: 'InvalidConfiguration',
+        });
+      }
+      for (const invalidComponent of [1800, 0, false]) {
+        await assert.rejects(
+          pam.obtainAccessCredential('role', invalidComponent as unknown as string),
+          {
+            errorCode: 'InvalidUserAgent',
+            message: /durationSeconds as the third argument/,
+          },
+        );
+      }
+      assert.equal(bearerReads, 0);
+      // JavaScript callers historically used null to omit the adapter component.
+      await pam.obtainAccessCredential('role', null as unknown as string, 1800);
+      assert.equal(new URL(requests[0]!.url).searchParams.get('durationSeconds'), '1800');
+      assert.ok(!requests[0]!.headers!['user-agent']!.includes('null'));
+      for (const seconds of [undefined, 900, 1800, 43200]) {
+        await pam.obtainAccessCredential('role', 'idaas-adapter/1.2.3', seconds);
+        const request = requests[requests.length - 1]!;
+        assert.equal(
+          new URL(request.url).searchParams.get('durationSeconds'),
+          seconds?.toString() ?? null,
+        );
+        assert.match(request.headers!['user-agent']!, /adapter\/1\.2\.3/);
+      }
+    } finally {
+      pam.close();
+    }
+  });
   it('treats nextToken=null as the end of pagination rather than invalid credentials', async () => {
     const pam = new IDaaSPamClient({
       developerApiEndpoint: 'https://pam.example',
@@ -262,6 +297,12 @@ describe('Shared cloud expiration rules', () => {
       ),
       early * 1000,
     );
+    const unixSeconds = Math.floor(Date.now() / 1000) + 900;
+    assert.equal(credentialExpiration({}, undefined, unixSeconds), unixSeconds * 1000);
+    assert.throws(() => credentialExpiration({}, undefined, 0), { errorCode: 'InvalidExpiration' });
+    assert.throws(() => credentialExpiration({}, undefined, Infinity), {
+      errorCode: 'InvalidExpiration',
+    });
     assert.throws(() => credentialExpiration({}, 'bad-date'));
     assert.throws(() => credentialExpiration({ accessCredentialExpiresAt: 1 }));
   });
