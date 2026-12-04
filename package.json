@@ -1,6 +1,6 @@
 {
   "name": "@cloud-idaas/pam-client-sdk",
-  "version": "0.1.0-beta.3",
+  "version": "0.1.0-beta.4",
   "description": "IDaaS pam-client-sdk for TypeScript and JavaScript (Node.js)",
   "license": "Apache-2.0",
   "type": "commonjs",
@@ -59,7 +59,7 @@
     "prettier": "3.6.2"
   },
   "dependencies": {
-    "@cloud-idaas/core-sdk": "0.1.0-beta.3"
+    "@cloud-idaas/core-sdk": "0.1.0-beta.4"
   },
   "publishConfig": {
     "access": "public",

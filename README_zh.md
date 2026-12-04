@@ -9,10 +9,12 @@
 支持 Node.js 20、22、24，JavaScript CommonJS/ESM 以及 TypeScript 4.7 及以上版本。本 SDK 用于 Node.js，不用于浏览器。请以 npm registry 中的实际可用版本为准；评估尚未发布的版本时，使用提供的安装包归档。
 
 ```sh
-npm install @cloud-idaas/core-sdk @cloud-idaas/pam-client-sdk
+npm install @cloud-idaas/core-sdk@0.1.0-beta.4 @cloud-idaas/pam-client-sdk@0.1.0-beta.4
 ```
 
 ## 使用
+
+直接换取 STS 并查看到期时间，运行 `IDAAS_ROLE_EXTERNAL_ID=your-role node examples/obtain-sts.mjs`。
 
 通过 CLOUD_IDAAS_CONFIG_PATH 或 ~/.cloud_idaas/client-config.json 配置 Core，提供 developerApiEndpoint 及已获 PAM 访问授权的身份，并替换示例标识。 将以下 ESM 示例保存为 `example.mjs`，通过 Node.js 运行。CommonJS 使用相同的具名导出和 `require`，异步调用放在 async 函数中。
 
@@ -48,6 +50,13 @@ try {
 ## 支持的操作
 
 客户端支持获取 API Key、获取和生成 JWT、短令牌交换、令牌查询与校验，以及吊销和恢复操作，也支持按消费方处理令牌。`obtainAccessCredential` 用于获取云角色凭证。
+
+直接调用签名为 `obtainAccessCredential(roleExternalId, adapterComponent?, durationSeconds?)`。第二个参数是 Adapter 的 User-Agent 标识，直接指定时长时传 `undefined`。第三个参数接受 900–43200 的整数秒数，非法值会在发送请求前抛出 `InvalidConfiguration`。目标角色可能限制上限，例如 RAM 角色的 `MaxSessionDuration`。
+
+```javascript
+await pam.obtainAccessCredential(roleId); // Use the PAM default.
+await pam.obtainAccessCredential(roleId, undefined, 1800); // Request 30 minutes.
+```
 
 `getApiKey()` 返回 `string | null`，请显式处理没有可用密钥的情况。请求失败或响应无效时抛出 SDK 异常。不支持 `fetchOAuthAuthenticationToken` 及已废弃的 PAM OAuth 流程；Core 认证不受影响。
 

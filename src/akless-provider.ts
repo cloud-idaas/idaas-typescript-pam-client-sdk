@@ -11,11 +11,14 @@ import {
   IDaaSPamClient,
   type PamClientOptions,
 } from './client';
+import { validateDurationSeconds } from './duration';
 
 /** Shared dynamic credential configuration for three clouds; injected resources remain caller-owned. */
 export interface AklessProviderOptions extends PamClientOptions {
   /** Cloud account role external ID, mapped to the Developer API cloudAccountRoleExternalId query parameter. */
   roleExternalId: string;
+  /** Requested STS lifetime in integer seconds (900 to 43200). Omit to use the PAM default. */
+  durationSeconds?: number;
   /** Optional shared PAM query source; provider close leaves it open. */
   pamClient?: Pick<IDaaSPamClient, 'obtainAccessCredential'>;
   /** Expiration mode, Unix-millisecond clock, jitter, and logger options; default LENIENT mode cannot extend actual expiration. */
@@ -42,6 +45,11 @@ export class AklessProviderBuilder<T> {
    */
   roleExternalId(value: string): this {
     this.options.roleExternalId = value;
+    return this;
+  }
+  /** Requests a specific STS session length, subject to the target role's maximum. */
+  durationSeconds(value: number): this {
+    this.options.durationSeconds = value;
     return this;
   }
   /**
@@ -183,15 +191,20 @@ export class CachedCloudCredentialProvider<T extends ExpiringCredential> {
   ) {
     this.options = { ...options };
     required(options.roleExternalId, 'roleExternalId');
-    const roleExternalId = options.roleExternalId;
+    const { roleExternalId, durationSeconds } = options;
+    validateDurationSeconds(durationSeconds);
     this.pam = options.pamClient || new IDaaSPamClient(options);
     this.now = options.cache?.clock || Date.now;
     this.cache = new CachedResultSupplier(async () => {
-      const result = adapterComponent
-        ? await this.pam.obtainAccessCredential(roleExternalId, adapterComponent)
-        : await this.pam.obtainAccessCredential(roleExternalId);
+      const result =
+        durationSeconds !== undefined
+          ? await this.pam.obtainAccessCredential(roleExternalId, adapterComponent, durationSeconds)
+          : adapterComponent
+            ? await this.pam.obtainAccessCredential(roleExternalId, adapterComponent)
+            : await this.pam.obtainAccessCredential(roleExternalId);
       const value = parse(result);
-      return { value, expiresAt: Date.parse(value.expiration) };
+      const expiresAt = Date.parse(value.expiration);
+      return { value, expiresAt, ttlMs: expiresAt - this.now() };
     }, options.cache);
   }
   /**

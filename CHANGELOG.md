@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-beta.4
+
+- Support optional STS session duration in seconds. The third argument to `obtainAccessCredential` sets the duration. Omit it to keep the PAM default.
+- Schedule STS refresh from the actual lifetime remaining when PAM responds.
+
 ## 0.1.0-beta.3
 
 - Include the PAM repository name and build version in User-Agent headers for PAM requests.
