@@ -69,6 +69,19 @@ describe('PAM Developer API contract', () => {
     requests.length = 0;
     bearerReads = 0;
   });
+  it('rejects a plaintext Developer API endpoint before reading the bearer', () => {
+    assert.throws(
+      () =>
+        new IDaaSPamClient({
+          developerApiEndpoint: 'http://pam.example',
+          idaasInstanceId: 'instance',
+          credentialProvider: provider,
+        }),
+      (error: unknown) => error instanceof ClientException && error.errorCode === 'InvalidEndpoint',
+    );
+    assert.equal(bearerReads, 0);
+  });
+
   it('validates STS duration before requesting a bearer and preserves query and User-Agent semantics', async () => {
     const pam = client();
     try {
@@ -283,6 +296,45 @@ describe('PAM Developer API contract', () => {
         return true;
       });
       pam.close();
+    }
+  });
+
+  it('maps credential endpoint error fields and withholds sensitive descriptions', async () => {
+    for (const [description, expected] of [
+      ['Permission check failed.', true],
+      ['Authorization: Bearer example', false],
+      ['The request was refused for bearer.', false],
+    ] as const) {
+      const pam = new IDaaSPamClient({
+        developerApiEndpoint: 'https://pam.example',
+        idaasInstanceId: 'i',
+        credentialProvider: provider,
+        httpClient: {
+          async send() {
+            return {
+              statusCode: 403,
+              headers: {},
+              body: JSON.stringify({
+                error: 'unauthorized_scope',
+                error_description: description,
+                request_id: 'offline-request',
+              }),
+            };
+          },
+        },
+      });
+      try {
+        await assert.rejects(pam.getApiKey('id'), (error: unknown) => {
+          assert(error instanceof ClientException);
+          assert.equal(error.statusCode, 403);
+          assert.equal(error.errorCode, 'unauthorized_scope');
+          assert.equal(error.requestId, 'offline-request');
+          assert.equal(error.message.includes(description), expected);
+          return true;
+        });
+      } finally {
+        pam.close();
+      }
     }
   });
 });

@@ -9,7 +9,7 @@ Access API keys, JWT credentials, token lifecycle operations, and cloud role cre
 Supports Node.js 20, 22, and 24, JavaScript CommonJS/ESM, and TypeScript 4.7 or later. This is a Node.js SDK, not a browser SDK. Check your registry for available beta versions; use a provided package archive when evaluating an unreleased version.
 
 ```sh
-npm install @cloud-idaas/core-sdk@0.1.0-beta.4 @cloud-idaas/pam-client-sdk@0.1.0-beta.5
+npm install @cloud-idaas/core-sdk@0.1.1-beta.0 @cloud-idaas/pam-client-sdk@0.1.1-beta.0
 ```
 
 ## Usage
@@ -18,7 +18,7 @@ A custom `pamClient` supplied to an adapter must forward the third argument of `
 
 To exchange a role for STS credentials and print the expiration, run `IDAAS_ROLE_EXTERNAL_ID=your-role node examples/obtain-sts.mjs`.
 
-Configure Core using CLOUD_IDAAS_CONFIG_PATH or ~/.cloud_idaas/client-config.json. Provide developerApiEndpoint and an identity authorized for PAM access. Replace example identifiers with your settings. Save the following ESM example as `example.mjs` and run it with Node.js. CommonJS uses the same named exports through `require`; asynchronous calls belong inside an async function.
+Configure Core using CLOUD_IDAAS_CONFIG_PATH or ~/.cloud_idaas/client-config.json. Provide an HTTPS developerApiEndpoint and an identity authorized for PAM access. Replace example identifiers with your settings. Save the following ESM example as `example.mjs` and run it with Node.js. CommonJS uses the same named exports through `require`; asynchronous calls belong inside an async function.
 
 ```javascript
 import { IDaaSCredentialProviderFactory } from '@cloud-idaas/core-sdk';
@@ -60,7 +60,7 @@ await pam.obtainAccessCredential(roleId); // Use the PAM default.
 await pam.obtainAccessCredential(roleId, undefined, 1800); // Request 30 minutes.
 ```
 
-`getApiKey()` returns `string | null`; handle a missing key explicitly. Failed requests and invalid responses raise SDK errors. `fetchOAuthAuthenticationToken` and the deprecated PAM OAuth flows are not supported; Core authentication remains available.
+`getApiKey()` returns the API key as a string. An explicit empty result or an OAuth client credential returns `null` and logs an INFO event. Failed requests and invalid responses raise SDK errors. `fetchOAuthAuthenticationToken` and the deprecated PAM OAuth flows are not supported; Core authentication remains available.
 
 Use an authorized Core provider for PAM access. The default provider requests `urn:cloud:idaas:pam|.all`; an explicitly supplied provider takes precedence. `httpConfiguration.userAgent` customizes IDaaS request identification.
 

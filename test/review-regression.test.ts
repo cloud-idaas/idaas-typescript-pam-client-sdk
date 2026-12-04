@@ -84,7 +84,7 @@ describe('Review regression: PAM behavior and error contracts', () => {
       pam.close();
     }
   });
-  it('F-PAM-CRED-01 returns null and logs INFO only for explicit apiKeyContent=null', async () => {
+  it('F-PAM-CRED-01 accepts explicit null and OAuth credentials with the API key field omitted', async () => {
     let logs = 0;
     const pam = client(
       { credentialContent: { apiKeyContent: null } },
@@ -102,7 +102,22 @@ describe('Review regression: PAM behavior and error contracts', () => {
     } finally {
       pam.close();
     }
-    for (const content of [{}, { apiKeyContent: 'invalid' }, { apiKeyContent: {} }]) {
+    const oauth = client({
+      credentialContent: { oauthClientContent: { clientId: 'example', clientSecret: 'synthetic' } },
+    });
+    try {
+      assert.equal(await oauth.getApiKey('id'), null);
+    } finally {
+      oauth.close();
+    }
+    for (const content of [
+      {},
+      { oauthClientContent: {} },
+      { apiKeyContent: 'invalid' },
+      { apiKeyContent: {} },
+      { apiKeyContent: { apiKey: 7 } },
+      { apiKeyContent: { apiKey: '' } },
+    ]) {
       const malformed = client({ credentialContent: content });
       try {
         await assert.rejects(malformed.getApiKey('id'));

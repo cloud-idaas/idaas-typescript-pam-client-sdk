@@ -17,6 +17,8 @@ Update package versions, dependency versions, lockfiles, and user-facing release
 
 Prereleases use `beta` and stable releases use `latest`. Publishing an older version does not move these channels backwards. Each package is released independently.
 
+Publish the Core version pinned in `package.json` before running the PAM release. PAM CI and release verification both install that exact npm archive. During coordinated development, stage a locally built Core archive with `npm run bootstrap:deps -- /path/to/packages` and run `npm ci --ignore-scripts` followed by `npm run verify`.
+
 For development commands, see [CONTRIBUTING.md](CONTRIBUTING.md). npm packages include runtime files, public declarations, usage examples, READMEs, release notes, and the license; contributor and publishing guides remain in the source repository.
 
 Reference: [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/).

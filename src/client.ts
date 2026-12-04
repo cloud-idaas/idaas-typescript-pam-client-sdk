@@ -1,10 +1,12 @@
 import {
   buildConfiguredUserAgent,
+  ClientException,
   ConfigException,
   CredentialException,
   DefaultHttpClient,
   type HttpClient,
   type HttpConfiguration,
+  type HttpResponse,
   type IDaaSCredentialProvider,
   IDaaSCredentialProviderFactory,
   isIDaaSException,
@@ -20,6 +22,38 @@ import { SDK_VERSION } from './sdk-version';
 import { validateDurationSeconds } from './duration';
 
 const pamComponent = `idaas-typescript-pam-client-sdk/${SDK_VERSION}`;
+const obtainCredentialPath = '/credentials/_/actions/obtain';
+
+function parseCredentialResponse(response: HttpResponse, authorization?: string): unknown {
+  try {
+    return parseJson(response);
+  } catch (error) {
+    if (error instanceof ClientException && error.errorCode !== `HTTP_${response.statusCode}`) {
+      const detail = JSON.parse(response.body) as Record<string, unknown>;
+      const description = detail.error_description;
+      const token = authorization?.slice('Bearer '.length);
+      if (
+        detail.error === error.errorCode &&
+        typeof description === 'string' &&
+        description.trim().length > 0 &&
+        description.length <= 512 &&
+        !/[^\x20-\x7e]/.test(description) &&
+        !/(secret|password|passphrase|authorization|bearer|token|api[_ -]?key|private[_ -]?key)/i.test(
+          description,
+        ) &&
+        (!token || !description.includes(token))
+      ) {
+        throw new ClientException(
+          description.trim(),
+          error.errorCode,
+          error.statusCode,
+          error.requestId,
+        );
+      }
+    }
+    throw error;
+  }
+}
 
 export interface PamClientOptions {
   developerApiEndpoint?: string;
@@ -223,7 +257,10 @@ export class IDaaSPamClient {
     required(endpoint, 'developerApiEndpoint');
     const instance = options.idaasInstanceId || defaults?.idaasInstanceId;
     required(instance, 'idaasInstanceId');
-    this.endpoint = endpointUrl(endpoint).href.replace(/\/$/, '');
+    const url = endpointUrl(endpoint);
+    if (url.protocol !== 'https:')
+      throw new ConfigException('PAM Developer API endpoint must use HTTPS', 'InvalidEndpoint');
+    this.endpoint = url.href.replace(/\/$/, '');
     this.instanceId = instance;
     this.provider = options.credentialProvider || {
       async getCredential() {
@@ -283,8 +320,21 @@ export class IDaaSPamClient {
         ...(coreTransport ? { userAgent: { additionalComponents } } : {}),
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
+      if (response.statusCode >= 500 && response.statusCode < 600) {
+        try {
+          const details = { httpStatus: response.statusCode };
+          if (this.options.logger) this.options.logger.error('pam_http_server_error', details);
+          else console.error('pam_http_server_error', details);
+        } catch {
+          /* Log observers must not replace the server error. */
+        }
+      }
       if (!response.body && response.statusCode >= 200 && response.statusCode < 300) return {};
-      return record(parseJson(response));
+      return record(
+        path === obtainCredentialPath
+          ? parseCredentialResponse(response, headers.authorization)
+          : parseJson(response),
+      );
     } catch (error) {
       if (isIDaaSException(error)) throw error;
       throw new IDaaSUnexpectedException(
@@ -295,17 +345,23 @@ export class IDaaSPamClient {
   }
   /**
    * @param credentialIdentifier - Server-side credential identifier.
-   * @returns The API key; returns null and logs INFO for explicit server-side apiKeyContent=null.
+   * @returns The API key, or null with an INFO log for an explicit null or an OAuth client credential.
    * @throws IDaaSException - Arguments, authentication, requests, or responses are invalid; other malformed responses never become null.
    */
   async getApiKey(credentialIdentifier: string): Promise<string | null> {
     required(credentialIdentifier, 'credentialIdentifier');
-    const body = await this.request('/credentials/_/actions/obtain', 'GET', undefined, {
+    const body = await this.request(obtainCredentialPath, 'GET', undefined, {
       credentialIdentifier,
     });
     const content = record(body.credentialContent);
-    if (content.apiKeyContent === null) {
-      // null is an explicit server result; missing fields and other invalid types still fail.
+    const oauthOnly =
+      content.apiKeyContent === undefined && content.oauthClientContent !== undefined;
+    if (oauthOnly) {
+      const oauth = record(content.oauthClientContent);
+      credentialString(oauth.clientId, 'clientId');
+      credentialString(oauth.clientSecret, 'clientSecret');
+    }
+    if (content.apiKeyContent === null || oauthOnly) {
       try {
         if (this.options.logger)
           this.options.logger.info('pam_api_key', { status: 'not_available' });

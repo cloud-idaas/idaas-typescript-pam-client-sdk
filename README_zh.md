@@ -9,7 +9,7 @@
 支持 Node.js 20、22、24，JavaScript CommonJS/ESM 以及 TypeScript 4.7 及以上版本。本 SDK 用于 Node.js，不用于浏览器。请以 npm registry 中的实际可用版本为准；评估尚未发布的版本时，使用提供的安装包归档。
 
 ```sh
-npm install @cloud-idaas/core-sdk@0.1.0-beta.4 @cloud-idaas/pam-client-sdk@0.1.0-beta.5
+npm install @cloud-idaas/core-sdk@0.1.1-beta.0 @cloud-idaas/pam-client-sdk@0.1.1-beta.0
 ```
 
 ## 使用
@@ -18,7 +18,7 @@ npm install @cloud-idaas/core-sdk@0.1.0-beta.4 @cloud-idaas/pam-client-sdk@0.1.0
 
 直接换取 STS 并查看到期时间，运行 `IDAAS_ROLE_EXTERNAL_ID=your-role node examples/obtain-sts.mjs`。
 
-通过 CLOUD_IDAAS_CONFIG_PATH 或 ~/.cloud_idaas/client-config.json 配置 Core，提供 developerApiEndpoint 及已获 PAM 访问授权的身份，并替换示例标识。 将以下 ESM 示例保存为 `example.mjs`，通过 Node.js 运行。CommonJS 使用相同的具名导出和 `require`，异步调用放在 async 函数中。
+通过 CLOUD_IDAAS_CONFIG_PATH 或 ~/.cloud_idaas/client-config.json 配置 Core，提供 HTTPS 的 developerApiEndpoint 及已获 PAM 访问授权的身份，并替换示例标识。 将以下 ESM 示例保存为 `example.mjs`，通过 Node.js 运行。CommonJS 使用相同的具名导出和 `require`，异步调用放在 async 函数中。
 
 ```javascript
 import { IDaaSCredentialProviderFactory } from '@cloud-idaas/core-sdk';
@@ -60,7 +60,7 @@ await pam.obtainAccessCredential(roleId); // Use the PAM default.
 await pam.obtainAccessCredential(roleId, undefined, 1800); // Request 30 minutes.
 ```
 
-`getApiKey()` 返回 `string | null`，请显式处理没有可用密钥的情况。请求失败或响应无效时抛出 SDK 异常。不支持 `fetchOAuthAuthenticationToken` 及已废弃的 PAM OAuth 流程；Core 认证不受影响。
+`getApiKey()` 返回 API Key 字符串。服务端明确返回空值或返回 OAuth Client 凭据时，此方法返回 `null` 并记录 INFO 日志。请求失败或响应无效时抛出 SDK 异常。不支持 `fetchOAuthAuthenticationToken` 及已废弃的 PAM OAuth 流程；Core 认证不受影响。
 
 使用具有 PAM 访问权限的 Core 提供者。默认提供者申请 `urn:cloud:idaas:pam|.all`，显式传入的提供者优先。`httpConfiguration.userAgent` 可定制 IDaaS 请求标识。
 
