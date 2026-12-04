@@ -9,10 +9,14 @@ Access API keys, JWT credentials, token lifecycle operations, and cloud role cre
 Supports Node.js 20, 22, and 24, JavaScript CommonJS/ESM, and TypeScript 4.7 or later. This is a Node.js SDK, not a browser SDK. Check your registry for available beta versions; use a provided package archive when evaluating an unreleased version.
 
 ```sh
-npm install @cloud-idaas/core-sdk @cloud-idaas/pam-client-sdk
+npm install @cloud-idaas/core-sdk@0.1.0-beta.4 @cloud-idaas/pam-client-sdk@0.1.0-beta.5
 ```
 
 ## Usage
+
+A custom `pamClient` supplied to an adapter must forward the third argument of `obtainAccessCredential(roleId, adapterComponent, durationSeconds)` to PAM to honor an explicit duration. Existing two-argument implementations continue to use the PAM default.
+
+To exchange a role for STS credentials and print the expiration, run `IDAAS_ROLE_EXTERNAL_ID=your-role node examples/obtain-sts.mjs`.
 
 Configure Core using CLOUD_IDAAS_CONFIG_PATH or ~/.cloud_idaas/client-config.json. Provide developerApiEndpoint and an identity authorized for PAM access. Replace example identifiers with your settings. Save the following ESM example as `example.mjs` and run it with Node.js. CommonJS uses the same named exports through `require`; asynchronous calls belong inside an async function.
 
@@ -48,6 +52,13 @@ try {
 ## Supported operations
 
 The client supports API key retrieval, JWT retrieval/generation, short-token exchange, token listing/validation, and revoke/reinstate operations, including operations by consumer. `obtainAccessCredential` obtains cloud role credentials.
+
+The direct signature is `obtainAccessCredential(roleExternalId, adapterComponent?, durationSeconds?)`. The second argument identifies the adapter in the User-Agent. Pass `undefined` there to specify a duration directly. The third argument accepts integer seconds from 900 to 43200. Invalid durations raise `InvalidConfiguration` before sending a request. The target role can impose a lower maximum, such as a RAM role’s `MaxSessionDuration`.
+
+```javascript
+await pam.obtainAccessCredential(roleId); // Use the PAM default.
+await pam.obtainAccessCredential(roleId, undefined, 1800); // Request 30 minutes.
+```
 
 `getApiKey()` returns `string | null`; handle a missing key explicitly. Failed requests and invalid responses raise SDK errors. `fetchOAuthAuthenticationToken` and the deprecated PAM OAuth flows are not supported; Core authentication remains available.
 
