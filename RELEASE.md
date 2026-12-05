@@ -6,7 +6,7 @@ Version-tag pushes to GitHub run `release.yml` automatically. The tag must be `v
 
 - The GitHub repository must match package.json metadata. Repository mirroring must include version tags.
 - The npm organization and package permissions must be ready, including any first-publication setup.
-- Bind the package's npm Trusted Publisher to this GitHub repository and workflow filename `release.yml`, with direct `npm publish` allowed and no Environment name.
+- Bind the package's npm Trusted Publisher to this GitHub repository and workflow filename `release.yml`. Allow both `npm publish` and `npm dist-tag`, and leave the Environment name empty.
 - Use GitHub-hosted runners. The workflow manages its required Node.js and npm tool versions.
 
 After initial setup, each matching tag is verified and published without workflow inputs, publishing switches, or per-release approval. Declared dependency versions must be available in the registry. A failed check stops publication.
@@ -15,7 +15,7 @@ After initial setup, each matching tag is verified and published without workflo
 
 Update package versions, dependency versions, lockfiles, and user-facing release notes before creating a release tag. Published versions are immutable.
 
-Prereleases use `beta` and stable releases use `latest`. Publishing an older version does not move these channels backwards. Each package is released independently.
+Publishing a new prerelease updates both `beta` and `latest`. Stable releases update `latest`. Publishing an older version does not move either tag backwards. Each package is released independently.
 
 Publish the Core version pinned in `package.json` before running the PAM release. PAM CI and release verification both install that exact npm archive. During coordinated development, stage a locally built Core archive with `npm run bootstrap:deps -- /path/to/packages` and run `npm ci --ignore-scripts` followed by `npm run verify`.
 
