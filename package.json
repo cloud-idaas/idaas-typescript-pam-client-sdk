@@ -1,6 +1,6 @@
 {
   "name": "@cloud-idaas/pam-client-sdk",
-  "version": "0.1.1-beta.0",
+  "version": "0.1.2-beta.0",
   "description": "IDaaS pam-client-sdk for TypeScript and JavaScript (Node.js)",
   "license": "Apache-2.0",
   "type": "commonjs",
@@ -45,7 +45,8 @@
     "prepublishOnly": "npm run release:check",
     "validate:repository": "node scripts/validate-workspace.cjs --target idaas-typescript-pam-client-sdk",
     "check:language": "node scripts/check-language.cjs",
-    "validate:ci": "node scripts/validate-ci.cjs"
+    "validate:ci": "node scripts/validate-ci.cjs",
+    "audit:deps": "npm audit --omit=dev --audit-level=low && npm audit --include=dev --audit-level=high"
   },
   "devDependencies": {
     "typescript": "5.9.3",
@@ -60,7 +61,7 @@
     "prettier": "3.6.2"
   },
   "dependencies": {
-    "@cloud-idaas/core-sdk": "0.1.1-beta.0"
+    "@cloud-idaas/core-sdk": "0.1.2-beta.0"
   },
   "publishConfig": {
     "access": "public",
@@ -73,5 +74,10 @@
   "homepage": "https://github.com/cloud-idaas/idaas-typescript-pam-client-sdk#readme",
   "bugs": {
     "url": "https://github.com/cloud-idaas/idaas-typescript-pam-client-sdk/issues"
+  },
+  "overrides": {
+    "mocha": {
+      "serialize-javascript": "7.1.3"
+    }
   }
 }

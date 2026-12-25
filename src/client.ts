@@ -1,16 +1,17 @@
 import {
   buildConfiguredUserAgent,
-  ClientException,
   ConfigException,
   CredentialException,
   DefaultHttpClient,
   type HttpClient,
   type HttpConfiguration,
-  type HttpResponse,
   type IDaaSCredentialProvider,
   IDaaSCredentialProviderFactory,
-  isIDaaSException,
-  IDaaSUnexpectedException,
+  normalizeError,
+  resolveTransportConfiguration,
+  validateConfig,
+  type ClientContext,
+  type ResolvedTransportConfiguration,
   type Logger,
   PAM_SCOPE,
   endpointUrl,
@@ -20,42 +21,14 @@ import {
 } from '@cloud-idaas/core-sdk';
 import { SDK_VERSION } from './sdk-version';
 import { validateDurationSeconds } from './duration';
+import { interruptible } from './cancellation';
 
 const pamComponent = `idaas-typescript-pam-client-sdk/${SDK_VERSION}`;
 const obtainCredentialPath = '/credentials/_/actions/obtain';
 
-function parseCredentialResponse(response: HttpResponse, authorization?: string): unknown {
-  try {
-    return parseJson(response);
-  } catch (error) {
-    if (error instanceof ClientException && error.errorCode !== `HTTP_${response.statusCode}`) {
-      const detail = JSON.parse(response.body) as Record<string, unknown>;
-      const description = detail.error_description;
-      const token = authorization?.slice('Bearer '.length);
-      if (
-        detail.error === error.errorCode &&
-        typeof description === 'string' &&
-        description.trim().length > 0 &&
-        description.length <= 512 &&
-        !/[^\x20-\x7e]/.test(description) &&
-        !/(secret|password|passphrase|authorization|bearer|token|api[_ -]?key|private[_ -]?key)/i.test(
-          description,
-        ) &&
-        (!token || !description.includes(token))
-      ) {
-        throw new ClientException(
-          description.trim(),
-          error.errorCode,
-          error.statusCode,
-          error.requestId,
-        );
-      }
-    }
-    throw error;
-  }
-}
-
 export interface PamClientOptions {
+  clientContext?: ClientContext;
+  transportConfiguration?: ResolvedTransportConfiguration;
   developerApiEndpoint?: string;
   idaasInstanceId?: string;
   credentialProvider?: IDaaSCredentialProvider;
@@ -242,6 +215,7 @@ export class IDaaSPamClient {
   private readonly http: HttpClient;
   private readonly httpConfiguration?: HttpConfiguration;
   private closed = false;
+  private readonly stopped = new AbortController();
   /**
    * @param options - Injected endpoints, instance, and provider take precedence; only missing options use the default Core factory.
    * @throws ConfigException - Input is invalid or the required default factory is not initialized.
@@ -249,10 +223,12 @@ export class IDaaSPamClient {
    */
   constructor(private readonly options: PamClientOptions = {}) {
     this.options = { ...options };
-    const defaults =
-      !options.developerApiEndpoint || !options.idaasInstanceId || !options.credentialProvider
-        ? IDaaSCredentialProviderFactory.getConfig()
-        : undefined;
+    const context =
+      options.clientContext ??
+      (!options.developerApiEndpoint || !options.idaasInstanceId || !options.credentialProvider
+        ? IDaaSCredentialProviderFactory.getClientContext()
+        : undefined);
+    const defaults = context?.configuration;
     const endpoint = options.developerApiEndpoint || defaults?.developerApiEndpoint;
     required(endpoint, 'developerApiEndpoint');
     const instance = options.idaasInstanceId || defaults?.idaasInstanceId;
@@ -262,16 +238,17 @@ export class IDaaSPamClient {
       throw new ConfigException('PAM Developer API endpoint must use HTTPS', 'InvalidEndpoint');
     this.endpoint = url.href.replace(/\/$/, '');
     this.instanceId = instance;
+    if (!options.credentialProvider && context && instance !== defaults?.idaasInstanceId)
+      throw new ConfigException(
+        'An overridden instance requires an explicit credential provider',
+        'InvalidCredentialProvider',
+      );
     this.provider = options.credentialProvider || {
       async getCredential() {
-        return (
-          await IDaaSCredentialProviderFactory.getIDaaSCredentialProvider(PAM_SCOPE)
-        ).getCredential();
+        return (await context!.getCredentialProvider(PAM_SCOPE)).getCredential();
       },
       async getAccessToken() {
-        return (
-          await IDaaSCredentialProviderFactory.getIDaaSCredentialProvider(PAM_SCOPE)
-        ).getAccessToken();
+        return (await context!.getCredentialProvider(PAM_SCOPE)).getAccessToken();
       },
     };
     if (typeof this.provider.getAccessToken !== 'function')
@@ -279,9 +256,30 @@ export class IDaaSPamClient {
         'credentialProvider is missing getAccessToken',
         'InvalidCredentialProvider',
       );
-    const httpConfiguration = options.httpConfiguration || defaults?.httpConfiguration;
-    this.httpConfiguration = httpConfiguration && { ...httpConfiguration };
-    this.http = options.httpClient || new DefaultHttpClient(this.httpConfiguration);
+    const transport = resolveTransportConfiguration({
+      httpConfiguration: options.httpConfiguration,
+      transportConfiguration: options.transportConfiguration,
+      inherited: context?.transport,
+      requireInherited: context != null,
+      httpClient: options.httpClient,
+    });
+    if (defaults?.authnConfiguration.identityType === 'HUMAN')
+      validateConfig(
+        { ...defaults, httpConfiguration: transport.httpConfiguration },
+        { httpClient: options.httpClient },
+      );
+    if (transport.proxy.mode === 'external' && !options.httpClient)
+      throw new ConfigException(
+        'Supply an HTTP client or independent HTTP configuration for PAM',
+        'PamTransportConfigurationRequired',
+      );
+    // Preserve a borrowed client's defaults unless the caller supplied User-Agent settings.
+    this.httpConfiguration = Object.entries(transport.httpConfiguration).some(
+      ([key, value]) => key.startsWith('userAgent') && value !== undefined,
+    )
+      ? transport.httpConfiguration
+      : undefined;
+    this.http = options.httpClient || DefaultHttpClient.fromTransportConfiguration(transport);
   }
   private async request(
     path: string,
@@ -296,30 +294,44 @@ export class IDaaSPamClient {
       const url = new URL(`${this.endpoint}/v2/${encodeURIComponent(this.instanceId)}${path}`);
       for (const [key, value] of Object.entries(query || {}))
         if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
-      const additionalComponents = adapterComponent
-        ? [pamComponent, adapterComponent]
-        : [pamComponent];
+      const userAgentOptions =
+        adapterComponent !== undefined && adapterComponent !== null
+          ? { primaryComponent: adapterComponent, additionalComponents: [pamComponent] }
+          : { primaryComponent: pamComponent };
       const coreTransport = this.http.send === DefaultHttpClient.prototype.send;
       const headers: Record<string, string> = {};
       if (!coreTransport) {
-        headers['user-agent'] = buildConfiguredUserAgent(this.httpConfiguration, {
-          additionalComponents,
-        });
+        headers['user-agent'] = buildConfiguredUserAgent(this.httpConfiguration, userAgentOptions);
       }
       if (authenticated) {
-        const token = await this.provider.getAccessToken();
+        const token = await interruptible(
+          this.provider.getAccessToken(),
+          this.stopped.signal,
+        ).catch((error) => {
+          throw normalizeError(
+            error,
+            { category: 'unexpected', errorCode: 'PamRequestFailed' },
+            { operation: 'token' },
+          );
+        });
         required(token, 'accessToken');
         headers.authorization = `Bearer ${token}`;
       }
       if (body) headers['content-type'] = 'application/json';
       if (this.closed) throw new ConfigException('PAM client is closed', 'Closed');
-      const response = await this.http.send({
-        url: url.href,
-        method,
-        headers,
-        ...(coreTransport ? { userAgent: { additionalComponents } } : {}),
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
+      const response = await interruptible(
+        this.http.send({
+          url: url.href,
+          method,
+          signal: this.stopped.signal,
+          headers,
+          ...(coreTransport
+            ? { userAgent: { ...userAgentOptions, configuration: this.httpConfiguration } }
+            : {}),
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+        this.stopped.signal,
+      );
       if (response.statusCode >= 500 && response.statusCode < 600) {
         try {
           const details = { httpStatus: response.statusCode };
@@ -330,16 +342,12 @@ export class IDaaSPamClient {
         }
       }
       if (!response.body && response.statusCode >= 200 && response.statusCode < 300) return {};
-      return record(
-        path === obtainCredentialPath
-          ? parseCredentialResponse(response, headers.authorization)
-          : parseJson(response),
-      );
+      return record(parseJson(response));
     } catch (error) {
-      if (isIDaaSException(error)) throw error;
-      throw new IDaaSUnexpectedException(
-        'PAM request failed; check the custom credential provider, HTTP implementation, or request data',
-        'PamRequestFailed',
+      throw normalizeError(
+        error,
+        { category: 'unexpected', errorCode: 'PamRequestFailed' },
+        { operation: 'pam' },
       );
     }
   }
@@ -620,6 +628,7 @@ export class IDaaSPamClient {
   /** Idempotently releases owned HTTP resources, leaving injected providers, HTTP, and loggers open. */
   close(): void {
     this.closed = true;
+    this.stopped.abort();
     if (!this.options.httpClient && this.http instanceof DefaultHttpClient) this.http.close();
   }
   /** @returns A configuration builder without I/O; build and direct construction use the same validation. */
@@ -630,8 +639,20 @@ export class IDaaSPamClient {
 /** PAM configuration builder; built clients retain snapshots unaffected by later builder changes. */
 export class PamClientBuilder {
   private readonly options: PamClientOptions = {};
+  clientContext(value: ClientContext): this {
+    this.options.clientContext = value;
+    return this;
+  }
+  transportConfiguration(value: ResolvedTransportConfiguration): this {
+    this.options.transportConfiguration = value;
+    return this;
+  }
+  httpConfiguration(value: HttpConfiguration): this {
+    this.options.httpConfiguration = value;
+    return this;
+  }
   /**
-   * @param value - HTTP(S) endpoint, defaulting to HTTPS when no scheme is provided.
+   * @param value - HTTPS endpoint; defaults to HTTPS when no scheme is provided.
    * @returns This builder.
    */
   developerApiEndpoint(value: string): this {

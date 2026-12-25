@@ -104,6 +104,15 @@ describe('PAM Developer API contract', () => {
       await pam.obtainAccessCredential('role', null as unknown as string, 1800);
       assert.equal(new URL(requests[0]!.url).searchParams.get('durationSeconds'), '1800');
       assert.ok(!requests[0]!.headers!['user-agent']!.includes('null'));
+      assert.match(
+        requests[0]!.headers!['user-agent']!,
+        /^idaas-typescript-pam-client-sdk\/\S+ idaas-typescript-core-sdk\/\S+ Node\.js\/\S+ OS\([^;]+; [^)]+\)/,
+      );
+      await pam.obtainAccessCredential('role', 'bad component\r\n');
+      assert.match(
+        requests[requests.length - 1]!.headers!['user-agent']!,
+        /^idaas-typescript-pam-client-sdk\/\S+ idaas-typescript-core-sdk\/\S+ Node\.js\/\S+ OS\([^;]+; [^)]+\)/,
+      );
       for (const seconds of [undefined, 900, 1800, 43200]) {
         await pam.obtainAccessCredential('role', 'idaas-adapter/1.2.3', seconds);
         const request = requests[requests.length - 1]!;
@@ -111,7 +120,10 @@ describe('PAM Developer API contract', () => {
           new URL(request.url).searchParams.get('durationSeconds'),
           seconds?.toString() ?? null,
         );
-        assert.match(request.headers!['user-agent']!, /adapter\/1\.2\.3/);
+        assert.match(
+          request.headers!['user-agent']!,
+          /^idaas-adapter\/1\.2\.3 idaas-typescript-pam-client-sdk\/\S+ idaas-typescript-core-sdk\/\S+ Node\.js\/\S+ OS\([^;]+; [^)]+\)/,
+        );
       }
     } finally {
       pam.close();
@@ -210,7 +222,8 @@ describe('PAM Developer API contract', () => {
     class ReplacementTransport extends DefaultHttpClient {
       override async send(request: HttpRequest) {
         const marker = 'idaas-typescript-pam-client-sdk/';
-        assert(request.headers?.['user-agent']?.includes(marker));
+        assert(request.headers?.['user-agent']?.startsWith(marker));
+        assert(request.headers?.['user-agent']?.includes(' idaas-typescript-core-sdk/'));
         assert.equal(request.userAgent, undefined);
         return {
           statusCode: 200,
@@ -237,12 +250,51 @@ describe('PAM Developer API contract', () => {
     }
   });
 
-  it('preserves known PAM STS codes and drops unknown values and descriptions', async () => {
+  it('preserves POP and multi-cloud failures without retrying stateless requests', async () => {
+    for (const [statusCode, code] of [
+      [200, 401],
+      [400, 'Throttling.Api'],
+      [500, 'InvalidParameter.OverLimit'],
+      [503, 'IAM.0003'],
+    ] as const) {
+      let calls = 0;
+      const pam = new IDaaSPamClient({
+        developerApiEndpoint: 'https://pam.example',
+        idaasInstanceId: 'i',
+        credentialProvider: provider,
+        httpClient: {
+          async send() {
+            calls++;
+            return {
+              statusCode,
+              headers: { 'X-IDaaS-Request-Id': 'reqpre_pam' },
+              body: JSON.stringify({ code, message: 'private message' }),
+            };
+          },
+        },
+      });
+      try {
+        await assert.rejects(pam.obtainAccessCredential('role'), (error: unknown) => {
+          assert(error instanceof (statusCode >= 500 ? ServerException : ClientException));
+          assert.equal(error.errorCode, String(code));
+          assert.equal(error.statusCode, statusCode === 200 ? 401 : statusCode);
+          assert.equal(error.requestId, 'reqpre_pam');
+          assert(!JSON.stringify(error).includes('private message'));
+          return true;
+        });
+        assert.equal(calls, 1);
+      } finally {
+        pam.close();
+      }
+    }
+  });
+  it('preserves bounded PAM STS codes and drops unsafe values and descriptions', async () => {
     for (const [statusCode, upstream, errorCode] of [
       [404, 'cloud_account_role_not_found', 'cloud_account_role_not_found'],
       [403, 'authorization_rule_disallowed', 'authorization_rule_disallowed'],
       [401, 'invalid_access_token', 'invalid_access_token'],
-      [403, 'unknown-value-a1c9', 'HTTP_403'],
+      [403, 'unknown-value-a1c9', 'unknown-value-a1c9'],
+      [403, 'free text', 'HTTP_403'],
     ] as const) {
       const pam = new IDaaSPamClient({
         developerApiEndpoint: 'https://pam.example',
@@ -299,9 +351,9 @@ describe('PAM Developer API contract', () => {
     }
   });
 
-  it('maps credential endpoint error fields and withholds sensitive descriptions', async () => {
+  it('maps credential endpoint error fields and uses fixed diagnostic messages', async () => {
     for (const [description, expected] of [
-      ['Permission check failed.', true],
+      ['Permission check failed.', false],
       ['Authorization: Bearer example', false],
       ['The request was refused for bearer.', false],
     ] as const) {

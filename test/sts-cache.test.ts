@@ -1,7 +1,40 @@
 import { strict as assert } from 'node:assert';
+import { ClientException } from '@cloud-idaas/core-sdk';
 import { AklessProviderBuilder, CachedCloudCredentialProvider } from '../src';
 
 describe('STS refresh scheduling', () => {
+  it('retries only in the STS cache and coalesces callers on throttle', async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new CachedCloudCredentialProvider(
+      {
+        roleExternalId: 'role',
+        cache: {
+          logger: { info() {}, warn() {}, error() {} },
+          random: () => 0,
+          sleep: async (ms) => {
+            waits.push(ms);
+          },
+        },
+        pamClient: {
+          async obtainAccessCredential() {
+            if (++calls <= 2) throw new ClientException('rate limit', 'Throttling.Api', 400);
+            return { accessCredentialExpiresAt: Date.now() / 1000 + 3600 };
+          },
+        },
+      },
+      (result) => ({
+        expiration: new Date(result.accessCredentialExpiresAt! * 1000).toISOString(),
+      }),
+    );
+    try {
+      await Promise.all(Array.from({ length: 50 }, () => provider.getCredentials()));
+      assert.equal(calls, 3);
+      assert.deepEqual(waits, [150, 300]);
+    } finally {
+      provider.close();
+    }
+  });
   for (const random of [0, 0.5, 1]) {
     it(`uses remaining lifetime after PAM responds with jitter source ${random}`, async () => {
       let now = Date.now();
@@ -22,6 +55,7 @@ describe('STS refresh scheduling', () => {
         .roleExternalId('role')
         .cacheOptions({
           clock: () => now,
+          monotonicClock: () => now,
           random: () => random,
           logger: { info() {}, warn() {}, error() {} },
         })
@@ -59,7 +93,7 @@ describe('STS refresh scheduling', () => {
         assert.equal(delivered, false);
         rejectRefresh(new Error('refresh failed'));
         assert.deepEqual(await pending, old);
-        now += 999;
+        now += Math.round(1000 * (1 + random * 0.2)) - 1;
         await provider.getCredentials();
         assert.equal(requests.length, 2);
         now++;

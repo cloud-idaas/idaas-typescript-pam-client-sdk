@@ -12,6 +12,7 @@ import {
   type PamClientOptions,
 } from './client';
 import { validateDurationSeconds } from './duration';
+import { interruptible } from './cancellation';
 
 /** Shared dynamic credential configuration for three clouds; injected resources remain caller-owned. */
 export interface AklessProviderOptions extends PamClientOptions {
@@ -34,6 +35,18 @@ export interface ExpiringCredential {
  * @remarks build passes independent configuration to the adapter constructor; injected resources remain caller-owned.
  */
 export class AklessProviderBuilder<T> {
+  clientContext(value: NonNullable<PamClientOptions['clientContext']>): this {
+    this.options.clientContext = value;
+    return this;
+  }
+  transportConfiguration(value: NonNullable<PamClientOptions['transportConfiguration']>): this {
+    this.options.transportConfiguration = value;
+    return this;
+  }
+  httpConfiguration(value: NonNullable<PamClientOptions['httpConfiguration']>): this {
+    this.options.httpConfiguration = value;
+    return this;
+  }
   private readonly options: Omit<AklessProviderOptions, 'roleExternalId'> & {
     roleExternalId?: string;
   } = {};
@@ -181,6 +194,7 @@ export function credentialExpiration(
  * and releases owned resources on close. Instances and roles have independent caches, with no implicit shared state.
  */
 export class CachedCloudCredentialProvider<T extends ExpiringCredential> {
+  private readonly stopped = new AbortController();
   private readonly pam: Pick<IDaaSPamClient, 'obtainAccessCredential'>;
   private readonly cache: CachedResultSupplier<T>;
   private readonly now: () => number;
@@ -203,23 +217,26 @@ export class CachedCloudCredentialProvider<T extends ExpiringCredential> {
     validateDurationSeconds(durationSeconds);
     this.pam = options.pamClient || new IDaaSPamClient(options);
     this.now = options.cache?.clock || Date.now;
-    this.cache = new CachedResultSupplier(async () => {
-      let result: CloudAccountRoleAccessCredential;
-      if (durationSeconds !== undefined) {
-        result = await this.pam.obtainAccessCredential(
-          roleExternalId,
-          adapterComponent,
-          durationSeconds,
-        );
-      } else if (adapterComponent) {
-        result = await this.pam.obtainAccessCredential(roleExternalId, adapterComponent);
-      } else {
-        result = await this.pam.obtainAccessCredential(roleExternalId);
-      }
-      const value = parse(result);
-      const expiresAt = Date.parse(value.expiration);
-      return { value, expiresAt, ttlMs: expiresAt - this.now() };
-    }, options.cache);
+    this.cache = new CachedResultSupplier(
+      async () => {
+        let result: CloudAccountRoleAccessCredential;
+        if (durationSeconds !== undefined) {
+          result = await this.pam.obtainAccessCredential(
+            roleExternalId,
+            adapterComponent,
+            durationSeconds,
+          );
+        } else if (adapterComponent) {
+          result = await this.pam.obtainAccessCredential(roleExternalId, adapterComponent);
+        } else {
+          result = await this.pam.obtainAccessCredential(roleExternalId);
+        }
+        const value = parse(result);
+        const expiresAt = Date.parse(value.expiration);
+        return { value, expiresAt, ttlMs: expiresAt - this.now() };
+      },
+      { ...options.cache, coldStartThrottlingRetry: true },
+    );
   }
   /**
    * Retrieves current role credentials, coalescing concurrent refreshes and enforcing actual expiration.
@@ -227,7 +244,7 @@ export class CachedCloudCredentialProvider<T extends ExpiringCredential> {
    * @throws IDaaSException - Query or parsing fails without usable cached credentials, strict refresh fails, credentials have expired, or the provider is closed.
    */
   async getCredentials(): Promise<T> {
-    const value = await this.cache.get();
+    const value = await interruptible(this.cache.get(), this.stopped.signal);
     this.assertAvailable(value);
     return { ...value };
   }
@@ -255,6 +272,7 @@ export class CachedCloudCredentialProvider<T extends ExpiringCredential> {
    */
   close(): void {
     this.closed = true;
+    this.stopped.abort();
     this.cache.close();
     if (!this.options.pamClient && this.pam instanceof IDaaSPamClient) this.pam.close();
   }
